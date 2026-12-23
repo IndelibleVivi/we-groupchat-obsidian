@@ -155,6 +155,7 @@ root, `ai/`, `core/`, `ui/`, and `scripts/` Python module and imports every
 | `core/background_jobs.py` | `windows-import-safe` | Shared process-lifetime job coordination; behavior activation remains gated. |
 | `core/bookmark.py` | `deferred-w0.2` | Transitively imports ConfigStore/private storage. |
 | `core/chat_groups.py` | `deferred-w0.2` | Transitively imports ConfigStore/private storage. |
+| `core/chat_query.py` | `macos-only` | Read-only chat selection and rendering on a locked macOS snapshot. |
 | `core/config.py` | `windows-import-safe` | W0.2B.2 uses native private storage, path admission and atomic publication; config revision/sole-writer rules are unchanged. |
 | `core/daily_digest.py` | `deferred-w0.2` | Transitively imports config/knowledge storage; Windows activation is W3. |
 | `core/decryptor.py` | `windows-import-safe` | Shared crypto/WAL implementation; synthetic behavior fixtures expand in W1. |
@@ -186,6 +187,7 @@ root, `ai/`, `core/`, `ui/`, and `scripts/` Python module and imports every
 | `core/platform/windows_private_storage.py` | `windows-import-safe` | Handle-based protected NTFS DACL enforcement/verification and atomic publication; path admission remains in windows_paths. |
 | `core/platform/windows_paths.py` | `windows-import-safe` | Local-NTFS identity via handle-relative NT traversal, retained ancestry handles, volume/file IDs, extended operational paths, and fail-closed reparse/case-sensitive/unsupported-filesystem checks. |
 | `core/project_identity.py` | `windows-import-safe` | Shared public project identifiers. |
+| `core/query_snapshot.py` | `macos-only` | APFS clones, Darwin directory exchange and POSIX reader locks for the menu app and CLI. |
 | `core/relation_audit.py` | `windows-import-safe` | Imports without platform services; filesystem behavior remains unclaimed. |
 | `core/relation_markdown_cleanup.py` | `deferred-w0.2` | Transitively imports knowledge/config storage. |
 | `core/resource_backup_launch_agent.py` | `macos-only` | Retired/current LaunchAgent compatibility surface. |
@@ -225,6 +227,7 @@ root, `ai/`, `core/`, `ui/`, and `scripts/` Python module and imports every
 | `scripts/resource_backup.py` | `macos-only` | Current LaunchAgent/source/backup operator surface; Windows backup is W5. |
 | `scripts/review_queue.py` | `operator-deferred` | Depends on W0.2 storage and W3 activation. |
 | `scripts/wechat_source_guard.py` | `macos-only` | Current LaunchAgent and macOS source-guard operator. |
+| `scripts/wgo.py` | `macos-only` | Read-only JSONL commands for the macOS encrypted query snapshot. |
 
 ## Staged cutover
 

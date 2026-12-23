@@ -1,0 +1,8 @@
+#!/bin/zsh -f
+# Follow the installed symlink back to the checkout, including paths with spaces.
+project="${0:A:h:h}"
+if [[ ! -x "$project/.venv/bin/python" ]]; then
+    print -u2 'wgo requires the project .venv. Run 启动.command once to set it up.'
+    exit 1
+fi
+exec "$project/.venv/bin/python" -IB "$project/scripts/wgo.py" "$@"

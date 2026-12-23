@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
     "ollama_url": "http://localhost:11434",
     "ollama_model": "qwen3:8b",
     "auto_refresh_on_open": False,
+    "query_snapshot_enabled": False,
     "ai_base_url": "",
     "image_aes_key": "",
     "show_group_nickname": True,
@@ -351,7 +352,7 @@ def _sanitize_config(saved):
     )
 
     for key in (
-        "auto_refresh_on_open", "show_group_nickname", "monitor_enabled",
+        "auto_refresh_on_open", "query_snapshot_enabled", "show_group_nickname", "monitor_enabled",
         "monitor_knowledge_enabled",
         "background_notifications_enabled",
         "monitor_notify_writes", "monitor_notify_checkins",

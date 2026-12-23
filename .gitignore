@@ -25,6 +25,9 @@ notes/
 # Runtime data
 *.log
 *.db
+db_snapshot/
+db_snapshot_status.json
+.query-*/
 *.decrypted
 .wechat-summary/
 .we-groupchat-obsidian/
