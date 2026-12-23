@@ -95,6 +95,9 @@
   menu-bar process. macOS App Data consent is process-lifetime access, so their
   retired short-lived LaunchAgent modes must remain no-op cleanup surfaces and
   must not be reintroduced as Python or app-bundle interval workers.
+- The menu app owns opt-in encrypted snapshot publication through
+  `core/query_snapshot.py`. `scripts/wgo` reads one locked generation using
+  existing local keys. Keep live source access and key recovery out of the CLI.
 - Explicit resource CLI source operations remain operator entrypoints, but app
   and CLI capture/backfill runs share the resource capture operation lock.
   Historical backfill is staged: plan writes bounded keyset pages and apply

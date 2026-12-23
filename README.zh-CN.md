@@ -146,6 +146,7 @@ DeepSeek 按实际 token 用量计费，输入缓存命中、输入缓存未命�
 - 菜单栏总结：按群聊总结新消息、自定义最近 N 条/分钟、按天回顾、复制和打开历史总结。
 - 群聊管理：读取最近活跃群聊，给群聊分组，批量总结多个群聊。
 - 关键词搜索：跨群按关键词和日期搜索，可让 AI 归纳搜索结果。
+- [只读命令行 wgo](#只读命令行-wgo) 供终端脚本和本机 Agent 查询，使用可选的 APFS 加密快照。
 - 关注推送：后台监控指定群聊里“值得看”的新功能、链接、教程、实验结论、产品想法或其他自定义主题；可独立关闭自动 banner，不影响监控和 Obsidian 写入。
 - Obsidian 知识库：命中内容写入本地 SQLite，并导出为 Markdown；普通主题、`[链接]`、`[文件]` 和 `[链接+文件]` 使用不同的标题标记与 resource metadata。
 - Daily Digest 和 Review Queue：高信号内容默认进入知识库和每日摘要；Digest 可以跳回单篇笔记，只把有明确下一步动作的条目放进待审阅队列。
@@ -344,6 +345,42 @@ context/provider 工作前直接认领。来源或策略变化时明确暂停，
 
 恢复限制、策略修改与验证见[恢复验收](docs/recovery-acceptance.md#monitor-acceptance-and-frozen-batches)。
 本项不改变资源权限、附件授权、通知筛选或部署状态。
+
+## 只读命令行 wgo
+
+[首次启动](#快速开始)后，在菜单栏 App 的 **设置 → 自动更新 CLI 加密快照（每 5 分钟）**
+打开开关。此功能默认关闭。开启时立即检查一次，之后在 App 运行期间每五分钟检查一次。
+微信数据库和 WGO 数据目录需位于同一 APFS 卷。暂停更新后仍能读取上一次快照。
+
+在仓库根目录运行 `./scripts/wgo --help`。要在任意目录使用短命令，可将入口链接到个人
+命令目录。下面的 `export` 对当前终端生效。
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/scripts/wgo" "$HOME/.local/bin/wgo"
+export PATH="$HOME/.local/bin:$PATH"
+wgo status
+wgo sessions --limit 3
+wgo groups --query "读书"
+wgo read "读书会" --hours 24 --limit 50
+wgo search 读书 书单 --chats "读书会,学习小组" --days 7
+```
+
+每行输出一条 JSON，查询成功且无结果时输出零行。`sessions` 默认列出最近 20 个会话，
+`type` 为 `群` 或 `私`。重名时用 `sessions` 或 `groups` 返回的 `id` 指定会话。
+`read` 默认取最近 100 条，按时间正序显示。`search` 默认搜索所有群最近 30 天的消息，
+在相邻三条消息内匹配全部关键词，结果包含上下文。时间戳带时区。出错时返回非零退出码，
+诊断写入 stderr。
+
+`wgo status` 显示快照发布时间、最近检查时间和最新文件修改时间。检查失败或超过 15 分钟
+未检查时，WGO 管理的快照会标为过期，继续查询时在 stderr 提示。已有兼容的外部
+`db_snapshot/` 会标为 `external`，检查时间和新鲜度未知，仍由原同步程序维护。
+
+CLI 复用仓库的 Python 环境，在本机读取私有加密快照和既有密钥缓存，无需 MCP 或 AI 服务。
+调用方需要当前 macOS 用户的文件访问权限及可写临时目录。能同时访问快照和密钥的客户端
+可以读取聊天记录，请只授权给可信客户端。CLI 正常退出时会清理临时解密库。
+重定向到文件或由 Agent 保存到工作区的查询结果会以明文保留在指定位置。
+详见[快照更新与故障处理](docs/source-reliability.zh-CN.md#cli-加密快照)。
 
 ## 常用命令
 
@@ -762,6 +799,7 @@ ai/                      # 可替换 AI provider 适配层
 core/
   config.py / app_runtime.py     # main-config 与 menu-process ownership
   wechat_db.py             # 当前 Mac reader、snapshot、shard/message identity
+  query_snapshot.py / chat_query.py  # 加密快照发布和只读查询
   source_adapter.py        # 共享读取契约、分页与 inventory binding
   source_contract.py       # 生成 Markdown 的 provenance
   monitor.py / monitor_state.py / knowledge.py # 关注推送 CAS state、durable ledger 与 Markdown projection
@@ -773,6 +811,7 @@ core/
   google_drive_*.py             # 独立 advanced Drive API queue/OAuth/projection
 ui/                      # 可复用 macOS UI 组件
 scripts/
+  wgo / wgo.py             # 本机只读 JSONL 查询入口
   configure_monitor.py / health_check.py / refresh_data_source.py
   backfill_history.py / catch_up_monitor.py / organize_obsidian.py
   attachment_archive.py / attachment_backup.py / resource_backup.py

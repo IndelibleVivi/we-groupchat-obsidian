@@ -63,6 +63,7 @@ if _HAS_APPKIT:
                     threading.Thread(target=app._do_silent_refresh, daemon=True).start()
 
 from core.config import (
+    ConfigStore,
     active_monitor_chats,
     selected_drive_sync_chats,
     load_config,
@@ -95,6 +96,7 @@ from core.key_extractor import (
     check_new_databases,
 )
 from core.wechat_db import WeChatDB
+from core import query_snapshot
 from core.wechat_source_guard import WeChatSourceGuard
 from core.bookmark import get_bookmark, set_bookmark, get_summary_time, clear_all_bookmarks
 from core.chat_groups import (
@@ -314,6 +316,8 @@ class WeGroupchatObsidianApp(rumps.App):
         self._resource_backup_lock = threading.Lock()
         self._source_guard_timer = None
         self._source_guard_lock = threading.Lock()
+        self._query_snapshot_timer = None
+        self._query_snapshot_lock = threading.Lock()
         self._config_reconcile_timer = None
 
         # Build menu
@@ -353,6 +357,7 @@ class WeGroupchatObsidianApp(rumps.App):
         self._configure_resource_backup_timer()
         self._configure_drive_sync_timer()
         self._configure_source_guard_timer()
+        self._configure_query_snapshot_timer()
         self._config_reconcile_timer = rumps.Timer(
             self._on_config_reconcile_timer,
             2,
@@ -434,6 +439,10 @@ class WeGroupchatObsidianApp(rumps.App):
                 ),
                 self._configure_source_guard_timer,
             ),
+            (
+                ("query_snapshot_enabled", "db_dir"),
+                self._configure_query_snapshot_timer,
+            ),
         )
         for keys, reconcile in runtime_groups:
             if self._runtime_config_values(previous, keys) != self._runtime_config_values(
@@ -512,6 +521,12 @@ class WeGroupchatObsidianApp(rumps.App):
             f"{nick_prefix}总结中显示群昵称",
             callback=self._toggle_group_nickname,
         ))
+        snapshot = rumps.MenuItem(
+            "自动更新 CLI 加密快照（每 5 分钟）",
+            callback=self._toggle_query_snapshot,
+        )
+        snapshot.state = self.config.get("query_snapshot_enabled", False)
+        settings.add(snapshot)
 
         # Batch summary message limit per group
         batch_limit = self.config.get("batch_msg_limit", 100)
@@ -555,7 +570,54 @@ class WeGroupchatObsidianApp(rumps.App):
         else:
             self.menu.insert_before("⚙️ 设置", self._build_monitor_menu())
 
-    # ── Mounted selected-resource backup ─────────────────────
+    def _toggle_query_snapshot(self, _):
+        enabled = not self.config.get("query_snapshot_enabled", False)
+        self._update_config(patch={"query_snapshot_enabled": enabled})
+        self._configure_query_snapshot_timer()
+        self._rebuild_settings_menu()
+        if not enabled:
+            _notify("微信总结", "已暂停自动更新", "已有的 CLI 快照仍可只读查询。")
+
+    def _configure_query_snapshot_timer(self):
+        if self._query_snapshot_timer:
+            self._query_snapshot_timer.stop()
+            self._query_snapshot_timer = None
+        if self.config.get("query_snapshot_enabled"):
+            self._query_snapshot_timer = rumps.Timer(
+                self._start_query_snapshot, query_snapshot.INTERVAL,
+            )
+            self._query_snapshot_timer.start()
+            self._start_query_snapshot(None)
+
+    def _start_query_snapshot(self, timer):
+        if not self.config.get("query_snapshot_enabled"):
+            return
+        threading.Thread(
+            target=self._run_query_snapshot, args=(timer is None,), daemon=True,
+        ).start()
+
+    def _run_query_snapshot(self, initial):
+        if not self._query_snapshot_lock.acquire(blocking=False):
+            return
+        try:
+            try:
+                current = ConfigStore().read() or {}
+                state = query_snapshot.refresh_snapshot(current)["state"]
+            except Exception:
+                state = "snapshot_failed"
+            if state not in {"disabled", "unchanged"}:
+                print(f"[query-snapshot] state={state}")
+            if initial and state != "disabled":
+                message = {
+                    "updated": "快照已更新，可以运行 wgo sessions。",
+                    "unchanged": "快照已是最新。",
+                    "external": "已有外部维护的快照，WGO 已跳过更新。",
+                }.get(state, f"更新失败（{state}），请检查数据源和 APFS 卷。")
+                self._run_on_main(_notify, "微信总结", "CLI 加密快照", message)
+        finally:
+            self._query_snapshot_lock.release()
+
+    # ── Source guard and mounted selected-resource backup ───
 
     def _configure_source_guard_timer(self):
         if self._source_guard_timer:
