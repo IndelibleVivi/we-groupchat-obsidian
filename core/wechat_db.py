@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from urllib.parse import quote
 
@@ -383,14 +383,18 @@ class WeChatDB:
     }
 
     def __init__(self, db_dir, keys, *, source_inventory_store=None, cache_root=None,
-                 source_binding=None):
+                 source_binding=None, locked_snapshot=False):
         """
         Args:
             db_dir: WeChat db_storage directory path.
             keys: {rel_path: {"enc_key": hex}, ...} encryption key dictionary.
+            locked_snapshot: Caller holds query_snapshot.open_snapshot for the
+                reader lifetime. Fail on unreadable data and use the frozen
+                encrypted pairs directly instead of staging live files again.
         """
         self.db_dir = os.path.abspath(os.path.expanduser(db_dir))
         self.keys = keys
+        self.locked_snapshot = locked_snapshot
         self._db_cache = {}
         self._contacts = None  # {username: display_name}
         self._contacts_full = None  # [{username, nick_name, remark}]
@@ -918,7 +922,10 @@ class WeChatDB:
 
     def _get_decrypted_db(self, rel_path):
         with self._source_heavy_section():
-            return self._get_decrypted_db_locked(rel_path)
+            path = self._get_decrypted_db_locked(rel_path)
+            if self.locked_snapshot and rel_path in self.keys and not path:
+                raise WeChatSourceDegraded("source_shard_unavailable")
+            return path
 
     @staticmethod
     def _copy_source_snapshot_file(source_path, target_path):
@@ -971,6 +978,8 @@ class WeChatDB:
 
         # ── If plaintext SQLite, return original path directly ──
         if self._is_plain_sqlite(db_path):
+            if self.locked_snapshot:
+                raise WeChatSourceDegraded("source_unreadable")
             return self._pin_source_snapshot(rel_path, db_path)
 
         # ── Decryption needed ──
@@ -1016,17 +1025,22 @@ class WeChatDB:
                 # Ordinary live writes after capture do not mix its bytes.
                 # Public pages still validate live DB/key generation around
                 # their first pin; the next read invalidates a changed cache.
-                with tempfile.TemporaryDirectory(prefix=".cipher-snapshot-", dir=self.cache_dir) as captured:
-                    captured_db = os.path.join(captured, "source.db")
-                    captured_wal = captured_db + "-wal"
-                    self._copy_source_snapshot_file(db_path, captured_db)
-                    if wal_identity is not None:
-                        self._copy_source_snapshot_file(wal_path, captured_wal)
-                    if (self._file_identity(db_path) != db_identity
-                            or self._file_identity(wal_path) != wal_identity):
-                        continue
-                    self._add_source_stage_stats(
-                        snapshot_bytes=db_identity[2] + (wal_identity[2] if wal_identity else 0))
+                capture = nullcontext() if self.locked_snapshot else tempfile.TemporaryDirectory(
+                    prefix=".cipher-snapshot-", dir=self.cache_dir,
+                )
+                with capture as captured:
+                    captured_db, captured_wal = db_path, wal_path
+                    if captured is not None:
+                        captured_db = os.path.join(captured, "source.db")
+                        captured_wal = captured_db + "-wal"
+                        self._copy_source_snapshot_file(db_path, captured_db)
+                        if wal_identity is not None:
+                            self._copy_source_snapshot_file(wal_path, captured_wal)
+                        if (self._file_identity(db_path) != db_identity
+                                or self._file_identity(wal_path) != wal_identity):
+                            continue
+                        self._add_source_stage_stats(
+                            snapshot_bytes=db_identity[2] + (wal_identity[2] if wal_identity else 0))
                     pages = decrypt_database(captured_db, temp_path, enc_key)
                     if pages == 0:
                         return None
@@ -1083,7 +1097,7 @@ class WeChatDB:
         names = {}
         full = []
         nick_to_remark = {}  # nickname → alias (reverse mapping for looking up alias by nickname in group messages)
-        conn = sqlite3.connect(path)
+        conn = self._connect_source_readonly(path)
         try:
             for r in conn.execute("SELECT username, nick_name, remark FROM contact"):
                 uname, nick, remark = r
@@ -1096,6 +1110,8 @@ class WeChatDB:
                 if remark and nick:
                     nick_to_remark[nick] = remark
         except Exception as e:
+            if self.locked_snapshot:
+                raise WeChatSourceDegraded("source_unreadable") from e
             print(f"[wechat_db] warning: 加载联系人失败: {e}", file=__import__('sys').stderr)
         finally:
             conn.close()
@@ -1128,6 +1144,11 @@ class WeChatDB:
             conn.close()
         except Exception:
             pass
+
+    def get_contacts(self):
+        """Return display names and nicknames for unambiguous chat selection."""
+        self._load_contacts()
+        return [dict(contact) for contact in self._contacts_full]
 
     def get_groups(self, include_unnamed=False):
         """Get all group chats list.
@@ -1167,7 +1188,7 @@ class WeChatDB:
             return []
 
         self._load_contacts()
-        conn = sqlite3.connect(path)
+        conn = self._connect_source_readonly(path)
         try:
             rows = conn.execute("""
                 SELECT username, unread_count, summary, last_timestamp
@@ -1176,7 +1197,9 @@ class WeChatDB:
                 ORDER BY last_timestamp DESC
                 LIMIT ?
             """, (limit,)).fetchall()
-        except Exception:
+        except Exception as exc:
+            if self.locked_snapshot:
+                raise WeChatSourceDegraded("source_unreadable") from exc
             return []
         finally:
             conn.close()
@@ -1236,7 +1259,7 @@ class WeChatDB:
             path = self._get_decrypted_db(rel_key)
             if not path:
                 continue
-            conn = sqlite3.connect(path)
+            conn = self._connect_source_readonly(path)
             try:
                 exists = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
@@ -1244,8 +1267,9 @@ class WeChatDB:
                 ).fetchone()
                 if exists:
                     found_paths.append(path)
-            except Exception:
-                pass
+            except Exception as exc:
+                if self.locked_snapshot:
+                    raise WeChatSourceDegraded("source_unreadable") from exc
             finally:
                 conn.close()
 
@@ -2157,34 +2181,50 @@ class WeChatDB:
         """Get decrypted FTS full-text search database path."""
         return self._get_decrypted_db("message/message_fts.db")
 
-    def _build_fts_lookup(self, fts_conn):
-        """Build FTS helper mapping tables.
+    @contextmanager
+    def _fts_scope(self, path, usernames):
+        """Pin the name map, content shards and rowid lookups to one read."""
+        conn = self._connect_source_readonly(path)
+        try:
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("BEGIN")
+            names = dict(conn.execute("SELECT rowid, username FROM name2id ORDER BY rowid"))
+            name2id = {name: sid for sid, name in names.items()}
+            sessions = {name2id[name]: name for name in usernames if name in name2id}
+            present = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            tables = [
+                f"message_fts_v4_{i}_content" for i in range(4)
+                if f"message_fts_v4_{i}_content" in present
+            ]
+            if not tables and self.locked_snapshot:
+                raise WeChatSourceDegraded("source_shards_unavailable")
 
-        Returns:
-            (name2id, id2name, id2sender_name)
-            - name2id: {username: session_id}
-            - id2name: {session_id: username}
-            - id2sender_name: {sender_id: display_name}
-        """
-        self._load_contacts()
-        name2id = {}
-        id2name = {}
-        id2sender_name = {}
+            # A temporary set avoids SQLite's variable limit for large chat lists.
+            conn.execute("CREATE TEMP TABLE fts_targets (sid INTEGER PRIMARY KEY)")
+            conn.executemany("INSERT INTO temp.fts_targets VALUES (?)", ((sid,) for sid in sessions))
+            yield conn, tables, sessions, names
+        finally:
+            conn.close()
 
-        for row in fts_conn.execute("SELECT rowid, username FROM name2id"):
-            rid, uname = row
-            name2id[uname] = rid
-            id2name[rid] = uname
-            # Parse sender display name
-            display = self._contacts.get(uname, uname)
-            id2sender_name[rid] = display
+    # Probe by integer primary key, then strip the key's column affinity with
+    # unary + so c4 compares exactly as it would against a bound session ID.
+    _FTS_TARGET_JOIN = "CROSS JOIN temp.fts_targets AS t ON t.sid = m.c4 AND m.c4 = +t.sid"
 
-        return name2id, id2name, id2sender_name
+    @contextmanager
+    def _fts_read(self):
+        """Keep best-effort app searches, but surface failed snapshot reads."""
+        try:
+            yield
+        except sqlite3.Error as exc:
+            if self.locked_snapshot:
+                raise WeChatSourceDegraded("source_unreadable") from exc
 
     def search_messages(self, keywords, usernames, start_ts, end_ts, limit_per_group=2000):
         """Cross-chat message search (AND boolean search + sliding window).
 
-        Prefers FTS full-text search database (covers all historical messages).
+        Prefers the FTS full-text search database.
         Falls back to direct database scan if FTS is unavailable.
         Only reads decrypted cache copies, never touches original WeChat databases.
 
@@ -2198,10 +2238,9 @@ class WeChatDB:
         Returns:
             dict: {username: [{"sender", "text", "timestamp", "time_str", "group_name"}]}
         """
-        # Try FTS search (covers all historical data)
         fts_path = self._get_fts_db()
         if fts_path:
-            print("[search] 使用 FTS 全文索引搜索（覆盖全部历史数据）")
+            print("[search] 使用 FTS 全文索引搜索")
             return self._search_via_fts(fts_path, keywords, usernames, start_ts, end_ts, limit_per_group)
 
         # FTS unavailable, fall back to direct database search
@@ -2209,53 +2248,52 @@ class WeChatDB:
         return self._search_via_db(keywords, usernames, start_ts, end_ts, limit_per_group)
 
     def _search_via_fts(self, fts_path, keywords, usernames, start_ts, end_ts, limit_per_group=2000):
-        """Search messages via FTS full-text search database.
-
-        The FTS database contains full-text indexes of all messages, independent of
-        message database decryption keys, covering all historical messages (back to 2022).
-        """
+        """Search text in the available FTS content shards."""
         self._load_contacts()
-        results = {}
-
-        fts_conn = sqlite3.connect(fts_path, timeout=5)
-        try:
-            name2id, id2name, id2sender_name = self._build_fts_lookup(fts_conn)
-        except Exception as e:
-            print(f"[search] FTS 映射表构建失败: {e}", file=__import__('sys').stderr)
-            fts_conn.close()
-            return results
-
-        try:
+        with self._fts_read(), self._fts_scope(fts_path, usernames) as scope:
+            conn, tables, sessions, names = scope
             return self._search_fts_inner(
-                fts_conn, name2id, id2name, id2sender_name,
-                keywords, usernames, start_ts, end_ts, limit_per_group,
+                conn, tables, sessions, names, keywords, int(start_ts), int(end_ts), limit_per_group,
             )
-        finally:
-            fts_conn.close()
+        return {}
 
-    def _search_fts_inner(self, fts_conn, name2id, id2name, id2sender_name,
-                          keywords, usernames, start_ts, end_ts, limit_per_group):
+    def _search_fts_inner(self, fts_conn, tables, target_sessions, names,
+                          keywords, start_ts, end_ts, limit_per_group):
         results = {}
-
-        # Preprocess keywords
         keywords_lower = [kw.lower() for kw in keywords]
-
-        # Build set of session_ids to search
-        target_sessions = {}  # session_id → username
-        for uname in usernames:
-            sid = name2id.get(uname)
-            if sid is not None:
-                target_sessions[sid] = uname
-            else:
-                group_name = self._contacts.get(uname, uname)
-                print(f"[search]   ⚠ {group_name}: 不在 FTS 索引中")
-
+        id2sender_name = {sid: self._contacts.get(name, name) for sid, name in names.items()}
         print(f"[search] 正在搜索 {len(target_sessions)} 个群聊...")
 
-        # FTS has 4 content shard tables (message_fts_v4_0_content ~ _3_content)
-        # Schema: id, c0(acontent), c1(message_local_id), c2(sort_seq),
-        #         c3(local_type), c4(session_id), c5(sender_id), c6(create_time)
-        FTS_TABLES = [f"message_fts_v4_{i}_content" for i in range(4)]
+        # The content shards have no session/time index. For multiple chats,
+        # scan each once, retaining just the requested window's keys in memory.
+        # CROSS JOIN keeps the key lookup outside each source rowid probe.
+        queries = []
+        for table in tables:
+            if len(target_sessions) <= 1:
+                queries.append(f"""
+                    SELECT c0, c5, c6 FROM main.[{table}]
+                    WHERE c4 = ? AND c6 BETWEEN ? AND ?
+                    ORDER BY c6, rowid LIMIT ?
+                """)
+                continue
+            with self._fts_read():
+                fts_conn.execute(f"""
+                    CREATE TEMP TABLE [{table}_keys] (
+                        sid, ts, rid INTEGER, PRIMARY KEY (sid, ts, rid)
+                    ) WITHOUT ROWID
+                """)
+                fts_conn.execute(f"""
+                    INSERT INTO temp.[{table}_keys]
+                    SELECT t.sid, m.c6, m.rowid FROM main.[{table}] AS m
+                    {self._FTS_TARGET_JOIN}
+                    WHERE m.c6 BETWEEN ? AND ?
+                """, (start_ts, end_ts))
+                queries.append(f"""
+                    SELECT m.c0, m.c5, k.ts FROM temp.[{table}_keys] AS k
+                    CROSS JOIN main.[{table}] AS m ON m.rowid = k.rid
+                    WHERE k.sid = ? AND m.c6 BETWEEN ? AND ?
+                    ORDER BY k.ts, k.rid LIMIT ?
+                """)
 
         for idx, (sid, uname) in enumerate(target_sessions.items()):
             group_name = self._contacts.get(uname, uname)
@@ -2264,17 +2302,10 @@ class WeChatDB:
             # Collect messages from all FTS shards
             all_msgs = []
             total_rows = 0
-            for tbl in FTS_TABLES:
-                try:
-                    rows = fts_conn.execute(f"""
-                        SELECT c0, c5, c6 FROM [{tbl}]
-                        WHERE c4 = ? AND c6 >= ? AND c6 <= ?
-                        ORDER BY c6 ASC
-                        LIMIT ?
-                    """, (sid, int(start_ts), int(end_ts), limit_per_group)).fetchall()
-                except Exception:
-                    continue
-
+            for query in queries:
+                rows = []
+                with self._fts_read():
+                    rows = fts_conn.execute(query, (sid, start_ts, end_ts, limit_per_group)).fetchall()
                 total_rows += len(rows)
                 for text, sender_id, create_time in rows:
                     if not text or not create_time:
@@ -2364,7 +2395,7 @@ class WeChatDB:
 
             rows = []
             for db_path in db_paths:
-                conn = sqlite3.connect(db_path)
+                conn = self._connect_source_readonly(db_path)
                 try:
                     r = conn.execute(f"""
                         SELECT local_type, create_time, message_content,
@@ -2375,6 +2406,8 @@ class WeChatDB:
                     """, (int(start_ts), int(end_ts))).fetchall()
                     rows.extend(r)
                 except Exception as e:
+                    if self.locked_snapshot:
+                        raise WeChatSourceDegraded("source_unreadable") from e
                     print(f"[search]   ⚠ {group_name} 查询失败: {e}")
                 finally:
                     conn.close()
@@ -2390,7 +2423,9 @@ class WeChatDB:
                 if ct and ct == 4 and isinstance(content, bytes):
                     try:
                         content = _zstd_dctx.decompress(content).decode("utf-8", errors="replace")
-                    except Exception:
+                    except Exception as exc:
+                        if self.locked_snapshot:
+                            raise WeChatSourceDegraded("source_message_decode_failed") from exc
                         continue
                 elif isinstance(content, bytes):
                     try:
@@ -2469,44 +2504,28 @@ class WeChatDB:
         if not fts_path:
             return {}
 
-        fts_conn = sqlite3.connect(fts_path, timeout=5)
-        try:
-            name2id = dict(fts_conn.execute("SELECT username, rowid FROM name2id").fetchall())
-        except Exception:
-            fts_conn.close()
-            return {}
-
-        try:
+        with self._fts_read(), self._fts_scope(fts_path, usernames) as scope:
+            conn, tables, sessions, _ = scope
+            if not sessions:
+                return {}
             coverage = {}
-            FTS_TABLES = [f"message_fts_v4_{i}_content" for i in range(4)]
-
-            for uname in usernames:
-                sid = name2id.get(uname)
-                if sid is None:
-                    continue
-                earliest = None
-                latest = None
-                total = 0
-                for tbl in FTS_TABLES:
-                    try:
-                        row = fts_conn.execute(
-                            f"SELECT MIN(c6), MAX(c6), COUNT(*) FROM [{tbl}] WHERE c4 = ?",
-                            (sid,),
-                        ).fetchone()
-                        if row[2] > 0:
-                            total += row[2]
-                            if row[0] and (earliest is None or row[0] < earliest):
-                                earliest = row[0]
-                            if row[1] and (latest is None or row[1] > latest):
-                                latest = row[1]
-                    except Exception:
-                        continue
-                if total > 0:
-                    coverage[uname] = {"earliest": earliest, "latest": latest, "count": total}
-
-            return coverage
-        finally:
-            fts_conn.close()
+            for table in tables:
+                with self._fts_read():
+                    rows = conn.execute(f"""
+                        SELECT t.sid, MIN(m.c6), MAX(m.c6), COUNT(*)
+                        FROM main.[{table}] AS m
+                        {self._FTS_TARGET_JOIN}
+                        GROUP BY t.sid
+                    """)
+                    for sid, first, last, count in rows:
+                        stats = coverage.setdefault(sid, {"earliest": None, "latest": None, "count": 0})
+                        stats["count"] += count
+                        if first and (stats["earliest"] is None or first < stats["earliest"]):
+                            stats["earliest"] = first
+                        if last and (stats["latest"] is None or last > stats["latest"]):
+                            stats["latest"] = last
+            return {name: coverage[sid] for sid, name in sessions.items() if sid in coverage}
+        return {}
 
     def resolve_username(self, name):
         """Resolve group name / alias / nickname to username."""

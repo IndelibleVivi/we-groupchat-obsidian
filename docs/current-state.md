@@ -4,6 +4,12 @@ This checkout contains the semantic-generation rebuild candidate on top of the
 October Ops source line. Package metadata remains `v0.1.0-alpha.1`; no new release
 is implied by this document.
 
+The macOS source includes the [read-only wgo CLI](../README.md#read-only-wgo-cli)
+and opt-in encrypted snapshots. The running menu app owns the timer. Source
+support and synthetic tests cover snapshot publication and query behavior.
+An installed launcher, an enabled timer and a particular client's sandbox
+permissions each need their own local checks.
+
 The [development programme](development-programme.md) records the mature product
 goal and continuous construction order. The source now connects daily View induction,
 explicit View controls and known-version change pages to the reader. Current gaps

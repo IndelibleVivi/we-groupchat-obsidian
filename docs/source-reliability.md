@@ -326,7 +326,7 @@ Receipts keep content-free error codes rather than provider or chat content.
 Encrypted WAL reconstruction validates the SQLite WAL header and cumulative
 frame checksums, applies frames only through the last valid commit marker,
 honors the committed database-page count, and discards an uncommitted tail.
-Encrypted rebuilds first copy the main/WAL pair into a private temporary directory
+Live-source rebuilds first copy the main/WAL pair into a private temporary directory
 (`0700`, files `0600`) and recheck both live identities immediately after the copy.
 A change during capture triggers one bounded retry, then `source_snapshot_failed`;
 decryption consumes only that coherent captured pair. Normal live writes during
@@ -340,6 +340,42 @@ The resulting resource envelope can contain the original file name, declared
 size, declared MD5/SHA-256, attach id, extension, or image hash. Only sender and
 cleaned message text go to the AI formatter; source envelopes and internal IDs
 do not.
+
+### Encrypted CLI snapshots
+
+Enable [wgo queries](../README.md#read-only-wgo-cli) in the menu app. The
+`query_snapshot_enabled` setting defaults to false. On startup, enablement
+and every 300 seconds, a background worker checks the configured source.
+The app reads contact, session, message, business-message and FTS databases
+and matching WALs. The source inventory and the previous publication identify
+expected message shards. A changed file set, inode, size or nanosecond mtime
+triggers a fresh generation. An unchanged check updates only the content-free
+`db_snapshot_status.json` receipt outside `db_snapshot/`.
+
+The writer uses `cp -c` with a zero file-size limit in the child and checks
+nonempty APFS clone IDs. It rechecks the source after capture and retries
+one unstable capture. It publishes the complete directory and its private
+manifest together by atomic rename or exchange. An advisory lock on the
+data directory coordinates publishers and readers. An existing external
+publisher must use this same exclusive lock and publish complete generations.
+Keep a single writer. A compatible external tree contains only the three
+private database folders and their DB/WAL files.
+
+`wgo status` reads local metadata. `latest_file_at` comes from file mtimes,
+while `published_at` and `checked_at` describe the managed generation and its
+last check. For `clone_failed` check the volume and available space. For
+`source_incomplete` check the expected shards. A changed source or altered
+snapshot requires reviewing the original binding and preserving the old
+directory before starting a fresh generation. Use the menu app to refresh
+unavailable keys. Turning off updates keeps the existing files.
+
+The CLI reads the locked pairs directly and keeps its source inventory in
+memory. Each process decrypts into its own temporary directory and cleans it
+up on normal exit. Reading a chat can require decrypting several shards.
+Multi-chat FTS searches scan each available content table once for the time
+window and index only row IDs, session IDs and timestamps in memory. A missing
+FTS database selects the message-table search. Queries leave monitor progress,
+bookmarks and the protected source untouched.
 
 ## 3. Attachment catalog and local archive
 

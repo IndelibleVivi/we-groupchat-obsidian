@@ -353,6 +353,7 @@ notes, the old Review Queue and old digest layout apply only before migration.
 - Menu bar summaries for new messages, custom ranges, and day-based reviews.
 - Group chat organization and batch summaries.
 - Cross-chat keyword search with optional AI summarization.
+- [Read-only `wgo` CLI](#read-only-wgo-cli) for shell scripts and local agents, backed by an optional encrypted APFS snapshot.
 - Topic monitor for links, tutorials, product ideas, experiments, fixes, gossip, or any custom interest, with an independent background-notification toggle that does not stop monitoring or Obsidian writes.
 - Local SQLite knowledge store plus Obsidian export, with distinct markers and resource metadata for ordinary, `[链接]`, `[文件]`, and `[链接+文件]` notes.
 - Daily Digest with links back to single notes, plus an actionable review queue for concrete follow-up, import, reference, and risk-review work.
@@ -623,6 +624,49 @@ batch and invalid-response counts without exposing identities or bodies.
 See [recovery acceptance](docs/recovery-acceptance.md#monitor-acceptance-and-frozen-batches)
 for recovery limits, policy changes and verification. This does not change
 resource permissions, attachment consent, notification selection or deployment.
+
+## Read-only wgo CLI
+
+After the [first launch](#quick-start), open **设置 → 自动更新 CLI 加密快照（每 5 分钟）**
+in the menu app. This opt-in setting starts a check immediately and every five
+minutes while the app runs. The source and WGO data directory must share an APFS
+volume. Pausing updates leaves the last snapshot readable.
+
+Run `./scripts/wgo --help` from the checkout. For a short command in any directory,
+link the launcher once and put its directory on your shell's search path.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/scripts/wgo" "$HOME/.local/bin/wgo"
+export PATH="$HOME/.local/bin:$PATH"
+wgo status
+wgo sessions --limit 3
+wgo groups --query "Book"
+wgo read "Book club" --hours 24 --limit 50
+wgo search reading list --chats "Book club,Study group" --days 7
+```
+
+Each result is one JSON line. A successful empty query prints zero lines.
+`sessions` returns the 20 most recent chats by default. Its `type` field
+uses `群` for groups and `私` for private chats. Use the `id` from
+`sessions` or `groups` if a name matches more than one chat. `read` returns
+the last 100 messages by default, oldest first. `search` defaults to all groups
+over 30 days. Keywords must all occur within a three-message window, and results
+include context. Timestamps include a UTC offset. Failures exit nonzero with
+diagnostics on stderr.
+
+`wgo status` reports publication time, last check and latest file modification.
+A failed check or a gap over 15 minutes marks a managed snapshot stale. Queries
+warn on stderr when using that snapshot. A compatible externally managed
+`db_snapshot/` reports `external` with unknown check time and freshness.
+The app leaves its publication to the existing writer.
+
+The CLI uses the checkout's Python environment, the private encrypted snapshot
+and the existing local key cache. It runs locally without an MCP server or AI
+provider. Access requires the same macOS user's permissions and a writable
+temporary directory. A caller with both files and keys can read chat history.
+Only give that access to trusted clients. Temporary plaintext is removed on
+normal exit. See [snapshot behavior and recovery](docs/source-reliability.md#encrypted-cli-snapshots).
 
 ## Useful Commands
 

@@ -257,7 +257,7 @@ durably 记录 `launch_agent_restore_failed`，按 canonical work 完成情况�
 关闭 `resume_supported` 并返回 nonzero。Receipt 只保存 content-free error code，不保存 provider 或 chat content。
 
 Encrypted WAL reconstruction 会验证 SQLite WAL header 与 cumulative frame checksum，只回放到最后一个
-valid commit marker，按 committed database-page count 截断，并丢弃 uncommitted tail。Encrypted rebuild
+valid commit marker，按 committed database-page count 截断，并丢弃 uncommitted tail。从实时源重建时，
 先把 main/WAL pair 复制到私有 temporary directory（`0700`，文件 `0600`），复制完成立即重新核对
 两份 live identity；capture 期间变化只做一次 bounded retry，再失败报告 `source_snapshot_failed`。
 解密只消费已取得的一致副本，慢解密期间的正常 live write 不会改变它。下一次 cache lookup 仍会因
@@ -267,6 +267,30 @@ DB/WAL identity 变化而失效，public page 仍保留 first pin 前后的 live
 File XML 与 image packed metadata 在 message text cleaning 之前解析。Resource envelope 可以保存
 原文件名、declared size、declared MD5/SHA-256、attach id、extension 或 image hash。
 AI formatter 只接收 sender 与 cleaned message text；source envelope 和 internal IDs 不会进入 AI prompt。
+
+### CLI 加密快照
+
+在菜单栏 App 里开启 [wgo 查询](../README.zh-CN.md#只读命令行-wgo)。配置项
+`query_snapshot_enabled` 默认关闭。开启时、之后每次启动时，以及运行期间每隔 300 秒，
+后台线程会检查联系人、会话、消息、公众号消息、FTS 数据库及其 WAL。用来源清单和上次
+发布记录核对预期消息分片。文件集合、inode、大小或纳秒级 mtime 变化时重新发布。
+无变化时仅更新 `db_snapshot/` 外的状态文件 `db_snapshot_status.json`，里面只记录检查时间和状态等元数据。
+
+写入方用 `cp -c` 克隆，在子进程中把文件大小写入上限设为零，并核对非空文件的 APFS
+clone ID。克隆完成后复查源文件，遇到并发变化重试一次。整个目录和私有清单通过原子重命名
+或目录交换一起发布。读写双方使用 WGO 数据目录上的共享锁或排他锁。已有外部同步程序也需
+使用同一把排他锁，整批发布，保持单一写入方。兼容的外部目录只包含三个私有数据库子目录
+及其 DB 和 WAL 文件。
+
+`wgo status` 从文件修改时间得出 `latest_file_at`，用 `published_at` 和 `checked_at` 表示
+托管快照的发布时间和上次检查时间。遇到 `clone_failed` 时检查卷与剩余空间，遇到
+`source_incomplete` 时检查预期分片。若来源绑定或快照本身改变，先核实来源并保留旧目录，
+再生成新快照。密钥不可用时可在菜单栏 App 中刷新数据源。关闭更新后已有文件仍然保留。
+
+CLI 持共享锁直接读取加密快照，来源清单只保存在内存中。每个进程在独立临时目录解密，
+正常退出后清理。读一个会话可能需要解密多个分片。跨群 FTS 搜索在指定时间窗内对每张
+可用的内容表扫描一次，内存索引只保存行号、会话 ID 与时间戳。缺少 FTS 库时改查消息表。
+查询全程只读，微信原目录、监控进度和书签由各自的原有流程维护。
 
 ## 3. Attachment catalog 与本地 archive
 
